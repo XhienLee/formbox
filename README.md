@@ -31,10 +31,15 @@ In the dashboard you can read messages, mark one as spam (or "not spam"), delete
 
 ## How does it deal with spam?
 
-- A **hidden field** that people never see but robots fill in. A robot is told "thanks" and nothing is kept.
+- A **hidden field** with a **different random name for every form** (it starts with `_`, so it never shows up in your messages). A robot that fills it is told "thanks", nothing is emailed, and the catch stays in the **Spam tab for 7 days** so you can rescue a real person caught by mistake. Forms made before this keep working with the old `_gotcha` name; press "Make a private name" on the form page to switch. You can switch the trap off per form.
+- A **speed check**: add the one `<script>` line from the embed code and each form gets a signed timestamp. A message sent within 3 seconds of the page loading goes to Spam. If the script is missing or blocked nothing is penalised. Switch it off per form.
+- A cap of **60 emails per form per hour** (`FORMBOX_EMAILS_PER_HOUR`). Past it, messages are still saved in your inbox, just not emailed, so a spam wave can't flood your mailbox.
+- **Retention**: spam is deleted after 30 days and real messages are kept until you delete them. Both are settings on the forms page.
 - Messages with **more than 3 links** go to the Spam tab instead of your inbox, so nothing is lost by mistake.
 - **Limits** on how fast one visitor can send, and on message size.
 - **Website lock**: only your own website can post to your form.
+
+If you limited the websites above and your page sends `Referrer-Policy: no-referrer`, browsers may hide where the message came from and it will be refused. Use `strict-origin-when-cross-origin`.
 
 It will not stop a determined human. Nothing does. If a lot of spam still gets through, add a "Your message must be longer than 20 characters" rule in your form.
 
@@ -44,6 +49,17 @@ It will not stop a determined human. Nothing does. If a lot of spam still gets t
 - Emails come from the server's own mail. If they land in spam, set `FORMBOX_MAIL_FROM` to an address on your domain.
 - The "website lock" relies on the browser telling the truth, so it stops other websites but not someone sending requests by hand. The spam checks and limits still apply to them.
 - It does not have file uploads.
+
+## Behind a proxy or CDN
+
+By default the app trusts nobody about the visitor's address: it uses the connection's own address. If you sit behind Cloudflare, a load balancer or a reverse proxy, every visitor would otherwise look like the proxy and share one rate limit. Tell the app which proxies to believe:
+
+```bash
+KIT_TRUSTED_PROXY=203.0.113.10,198.51.100.0/24      # only proxies you control or use
+KIT_FORWARDED_HEADER=X-Forwarded-For                 # or CF-Connecting-IP, if your CDN sets it
+```
+
+Only list real proxies: anyone else could fake the header. IPv6 visitors are grouped by their /64, since one person controls a whole /64. `kit.php` is a shared copy kept in the [phpkit](https://github.com/XhienLee/phpkit) repository; do not edit it here.
 
 ## Questions
 

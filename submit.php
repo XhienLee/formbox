@@ -29,8 +29,8 @@ if (!fb_limit('sub:' . $form['id'], (int) fb_env('FORMBOX_PER_IP_10MIN', '5'), 6
 [$fields, $err] = fb_fields($_POST);
 if ($err !== '') fb_fail(413, $err);
 if (!$fields) fb_fail(400, 'The form was empty.');
-$reason = fb_spam_reason($fields, $_POST);
-if ($reason !== 'honeypot') fb_store($form, $fields, $reason);
+$reason = fb_spam_reason($fields, $_POST, $form);
+fb_store($form, $fields, $reason);   // robot catches are kept as spam for 7 days, so a real person caught by mistake can be found
 
 if (fb_wants_json()) fb_json(200, ['ok' => true]);
 if (fb_origin($form['redirect']) !== '') { header('Location: ' . $form['redirect'], true, 303); exit; }

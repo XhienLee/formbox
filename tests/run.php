@@ -13,6 +13,12 @@ function check(string $name, bool $ok, string $info = ''): void {
     echo ($ok ? 'PASS ' : 'FAIL ') . $name . ($ok || $info === '' ? '' : "  ($info)") . "\n";
 }
 require "$root/lib.php";
+$oldDb = new PDO('sqlite::memory:');
+$oldDb->exec('CREATE TABLE forms (id TEXT PRIMARY KEY, name TEXT NOT NULL, emails TEXT NOT NULL DEFAULT "", origins TEXT NOT NULL DEFAULT "", redirect TEXT NOT NULL DEFAULT "", created INTEGER NOT NULL)');
+$oldDb->exec("INSERT INTO forms (id, name, created) VALUES ('abcdefabcdef', 'Old', 1)");
+fb_schema($oldDb);
+$oldForm = $oldDb->query('SELECT * FROM forms')->fetch(PDO::FETCH_ASSOC);
+check('upgrade: a database from before keeps its forms, with trap and speed check on and the old trap name', $oldForm['hp'] == 1 && $oldForm['tt'] == 1 && fb_trap_name($oldForm) === '_gotcha');
 
 check('origin: paths and case are dropped', fb_origin('HTTPS://Example.com/a/b?x') === 'https://example.com' && fb_origin('http://a.com:8080/x') === 'http://a.com:8080');
 check('origin: junk and other schemes are empty', fb_origin('javascript:alert(1)') === '' && fb_origin('not a url') === '' && fb_origin('ftp://a.com') === '');
@@ -20,6 +26,13 @@ check('origin: junk and other schemes are empty', fb_origin('javascript:alert(1)
 check('fields: reserved names are dropped, arrays joined', $f === ['name' => 'Ann', 'tags' => 'a, b'] && $e === '');
 check('fields: too long, too many and too big are refused', fb_fields(['a' => str_repeat('x', 5001)])[1] !== '' && fb_fields(array_fill_keys(array_map(fn($i) => "f$i", range(1, 41)), 'x'))[1] !== '' && fb_fields(array_fill_keys(array_map(fn($i) => "f$i", range(1, 10)), str_repeat('y', 4000)))[1] !== '');
 check('spam: many links or the hidden field mean spam', fb_spam_reason(['m' => 'http://a http://b http://c http://d'], []) === 'too many links' && fb_spam_reason(['m' => 'hi'], ['_gotcha' => 'bot']) === 'honeypot' && fb_spam_reason(['m' => 'See https://a.com please'], []) === '');
+check('trap: a form uses its own name, the old _gotcha still works, and off means off', fb_spam_reason(['m' => 'x'], ['_ab12' => 'bot'], ['hp' => 1, 'hp_name' => '_ab12']) === 'honeypot' && fb_spam_reason(['m' => 'x'], ['_gotcha' => 'bot'], ['hp' => 1, 'hp_name' => '_ab12']) === 'honeypot' && fb_spam_reason(['m' => 'x'], ['_ab12' => 'bot'], ['hp' => 0, 'hp_name' => '_ab12']) === '' && fb_spam_reason(['m' => 'x'], ['_gotcha' => 'bot'], ['hp' => 1, 'hp_name' => '']) === 'honeypot');
+check('trap: new names start with an underscore and differ each time', str_starts_with(fb_new_trap(), '_') && fb_new_trap() !== fb_new_trap() && fb_fields([fb_new_trap() => 'x', 'a' => 'b'])[0] === ['a' => 'b']);
+$tf = ['id' => 'abcdefabcdef', 'hp' => 1, 'hp_name' => '', 'tt' => 1];
+$mk = fn(int $t, ?string $s = null) => ['_t' => (string) $t, '_s' => $s ?? fb_token_sig('abcdefabcdef', $t)];
+check('time: a valid but too-fast token is spam', fb_spam_reason(['m' => 'x'], $mk(time()), $tf) === 'too fast');
+check('time: a slow enough token, no token, a forged token or an old token are not penalised', fb_spam_reason(['m' => 'x'], $mk(time() - 30), $tf) === '' && fb_spam_reason(['m' => 'x'], [], $tf) === '' && fb_spam_reason(['m' => 'x'], $mk(time(), str_repeat('a', 64)), $tf) === '' && fb_spam_reason(['m' => 'x'], $mk(time() - 400000), $tf) === '');
+check('time: switched off means ignored, and a token for another form is no good', fb_spam_reason(['m' => 'x'], $mk(time()), ['tt' => 0] + $tf) === '' && fb_token_age('000000000000', $mk(time())) === null);
 check('csv: formulas are neutralised', fb_csv_safe('=HYPERLINK("x")') === "'=HYPERLINK(\"x\")" && fb_csv_safe('+1') === "'+1" && fb_csv_safe('@a') === "'@a" && fb_csv_safe('hello') === 'hello');
 
 $port = 19800 + random_int(0, 150);
@@ -51,7 +64,7 @@ try {
     $made = req('admin.php', ['csrf' => $tok, 'do' => 'create', 'name' => 'Contact', 'emails' => 'owner@example.com, boss@example.com', 'origins' => 'https://site.example/', 'redirect' => '']);
     preg_match('/f=([0-9a-f]{12})/', $made['headers'], $mm);
     $id = $mm[1] ?? '';
-    check('admin: a form is created and shows the embed code', $made['status'] === 302 && $id !== '' && str_contains(req("admin.php?f=$id&made=1")['body'], '_gotcha') && str_contains(req("admin.php?f=$id")['body'], "submit.php?f=$id"));
+    check('admin: a form is created and shows the embed code', $made['status'] === 302 && $id !== '' && preg_match('/name=&quot;(_[0-9a-f]{8})&quot;/', req("admin.php?f=$id&made=1")['body'], $tm) && str_contains(req("admin.php?f=$id")['body'], 'token.php?f=' . $id) && str_contains(req("admin.php?f=$id")['body'], "submit.php?f=$id"));
 
     $site = ['Origin: https://site.example'];
     $send = fn(array $post, array $h = [], ?string $fid = null) => req('submit.php?f=' . ($fid ?? $id), $post, $h, 'visitor');
@@ -67,10 +80,21 @@ try {
     check('submit: no Origin at all is refused when origins are set', $send(['name' => 'x'], ['Accept: application/json'])['status'] === 403);
     check('submit: the Referer works when Origin is missing', $send(['name' => 'Ref', 'message' => 'y'], ['Referer: https://site.example/contact', 'Accept: application/json'])['status'] === 200);
     $before = count($mail());
-    $honey = $send(['name' => 'Bot', 'message' => 'buy', '_gotcha' => 'x'], array_merge($site, ['Accept: application/json']));
-    check('spam: a robot is told it worked but nothing is kept or sent', $honey['status'] === 200 && count($mail()) === $before && (int) fb_db()->query('SELECT COUNT(*) FROM submissions WHERE data LIKE "%Bot%"')->fetchColumn() === 0);
+    $trapName = $tm[1] ?? '_x';
+    $honey = $send(['name' => 'Bot', 'message' => 'buy', $trapName => 'x'], array_merge($site, ['Accept: application/json']));
+    check('spam: a robot is told it worked, nothing is emailed, and the catch is kept as spam', $honey['status'] === 200 && count($mail()) === $before && (int) fb_db()->query('SELECT COUNT(*) FROM submissions WHERE data LIKE "%Bot%" AND spam = 1 AND reason = "honeypot"')->fetchColumn() === 1);
+    $legacy = $send(['name' => 'Old', 'message' => 'buy', '_gotcha' => 'x'], array_merge($site, ['Accept: application/json']));
+    check('spam: the old shared trap name still catches robots', $legacy['status'] === 200 && count($mail()) === $before && (int) fb_db()->query('SELECT COUNT(*) FROM submissions WHERE data LIKE "%Old%" AND reason = "honeypot"')->fetchColumn() === 1);
+    $tk = json_decode(req("token.php?f=$id", null, $site)['body'], true);
+    $fast = $send(['name' => 'Quick', 'message' => 'x', '_t' => $tk['t'], '_s' => $tk['s']], array_merge($site, ['Accept: application/json']));
+    check('time: a message sent instantly with a real token is kept as spam, not emailed', $fast['status'] === 200 && count($mail()) === $before && (int) fb_db()->query('SELECT COUNT(*) FROM submissions WHERE data LIKE "%Quick%" AND reason = "too fast"')->fetchColumn() === 1);
+    $js = req("token.php?f=$id&js=1");
+    check('time: the helper script is javascript and names the form it fills', $js['status'] === 200 && str_contains($js['headers'], 'javascript') && str_contains($js['body'], "submit.php?f=$id") && req('token.php?f=ffffffffffff')['status'] === 404);
+    fb_db()->exec("UPDATE submissions SET at = " . (time() - 8 * 86400) . " WHERE reason = 'honeypot'");
+    fb_purge(true);
+    check('retention: robot catches vanish after 7 days', (int) fb_db()->query("SELECT COUNT(*) FROM submissions WHERE reason = 'honeypot'")->fetchColumn() === 0);
     $links = $send(['name' => 'Sam', 'message' => 'http://a.com http://b.com http://c.com http://d.com'], array_merge($site, ['Accept: application/json']));
-    check('spam: a link-stuffed message is saved as spam without an email', $links['status'] === 200 && count($mail()) === $before && (int) fb_db()->query('SELECT COUNT(*) FROM submissions WHERE spam = 1')->fetchColumn() === 1);
+    check('spam: a link-stuffed message is saved as spam without an email', $links['status'] === 200 && count($mail()) === $before && (int) fb_db()->query("SELECT COUNT(*) FROM submissions WHERE spam = 1 AND reason = 'too many links'")->fetchColumn() === 1);
     check('submit: unknown forms are 404 and bad ids are not looked up', $send(['a' => 'b'], $site, 'ffffffffffff')['status'] === 404 && $send(['a' => 'b'], $site, urlencode("x' OR '1'='1"))['status'] === 404);
     check('submit: only POST works', req("submit.php?f=$id")['status'] === 405);
     $pre = req("submit.php?f=$id", null, ['Origin: https://site.example', 'Access-Control-Request-Method: POST'], 'visitor', 'OPTIONS');
@@ -82,7 +106,7 @@ try {
 
     $inbox = req("admin.php?f=$id")['body'];
     check('inbox: messages are listed and escaped', str_contains($inbox, 'Ann') && str_contains($inbox, '&lt;script&gt;alert(1)&lt;/script&gt;') && !str_contains($inbox, '<script>alert'));
-    check('inbox: the tabs show the real counts', preg_match('/Messages \\((\\d+)\\)/', $inbox, $cm) && (int) $cm[1] >= 4 && preg_match('/Spam \\((\\d+)\\)/', $inbox, $sm) && (int) $sm[1] === 1);
+    check('inbox: the tabs show the real counts', preg_match('/Messages \\((\\d+)\\)/', $inbox, $cm) && (int) $cm[1] >= 4 && preg_match('/Spam \\((\\d+)\\)/', $inbox, $sm) && (int) $sm[1] >= 1);
     check('inbox: spam is kept apart', str_contains(req("admin.php?f=$id&view=spam")['body'], 'too many links') && !str_contains($inbox, 'too many links'));
     $row = (int) fb_db()->query('SELECT id FROM submissions WHERE spam = 1')->fetchColumn();
     req('admin.php', ['csrf' => $tok, 'do' => 'notspam', 'id' => (string) $row]);
@@ -94,6 +118,19 @@ try {
     $send(['name' => '=cmd|calc', 'message' => 'x'], array_merge($site, ['Accept: application/json']));
     check('export: a formula in a field is defanged', str_contains(req("export.php?f=$id")['body'], "'=cmd|calc"));
     check('export: needs a login', req("export.php?f=$id", null, [], 'anon')['status'] === 401);
+    putenv('FORMBOX_EMAILS_PER_HOUR=2'); $mb = count($mail());
+    fb_db()->exec("INSERT INTO forms (id, name, emails, created) VALUES ('cafecafecafe', 'Cap', 'cap@example.com', 1)");
+    $cf = fb_form('cafecafecafe');
+    foreach ([1, 2, 3, 4] as $i) fb_store($cf, ['name' => "cap$i"], '');
+    check('cap: past the hourly limit messages are kept but no longer emailed', count($mail()) - $mb === 2 && (int) fb_db()->query("SELECT COUNT(*) FROM submissions WHERE reason LIKE 'not emailed%'")->fetchColumn() === 2);
+    putenv('FORMBOX_EMAILS_PER_HOUR'); fb_db()->exec("DELETE FROM submissions WHERE form = 'cafecafecafe'; DELETE FROM forms WHERE id = 'cafecafecafe'");
+    req('admin.php', ['csrf' => $tok, 'do' => 'update', 'f' => $id, 'name' => 'Contact', 'emails' => 'new@example.com', 'origins' => '', 'redirect' => '']);
+    check('settings: unticked boxes switch the trap and speed check off', fb_form($id)['hp'] === 0 || (int) fb_form($id)['hp'] === 0);
+    check('settings: with the trap off the embed code has no hidden field and no script', !str_contains(req("admin.php?f=$id")['body'], 'aria-hidden=&quot;true&quot;') && !str_contains(preg_replace('/<pre>.*?<\/pre>/s', '', '') . substr(req("admin.php?f=$id")['body'], (int) strpos(req("admin.php?f=$id")['body'], '<pre>'), 600), 'token.php?f='));
+    req('admin.php', ['csrf' => $tok, 'do' => 'retention', 'spam_days' => '1', 'msg_days' => '0']);
+    check('retention: the days are saved', fb_setting('spam_days') === '1');
+    req('admin.php', ['csrf' => $tok, 'do' => 'new_trap', 'f' => $id]);
+    check('trap: a form can get a new private name', str_starts_with(fb_form($id)['hp_name'], '_') && strlen(fb_form($id)['hp_name']) === 9);
     req('admin.php', ['csrf' => $tok, 'do' => 'update', 'f' => $id, 'name' => 'Contact', 'emails' => 'new@example.com', 'origins' => '', 'redirect' => 'https://site.example/thanks']);
     $red = req('submit.php?f=' . $id, ['name' => 'Redir', 'message' => 'x'], [], 'visitor2');
     check('settings: with no origins any site works, and the thank-you page redirects', $red['status'] === 303 && str_contains($red['headers'], 'Location: https://site.example/thanks') && stripos($red['headers'], 'access-control-allow-origin: *') !== false);
