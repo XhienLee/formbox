@@ -95,6 +95,8 @@ Open <http://127.0.0.1:8800/admin.php>. For real hosting use Apache or nginx wit
 | Setting (environment variable) | Default | Meaning |
 |---|---|---|
 | `FORMBOX_DATA_DIR` | `formbox_data` next to the repo folder | Database, secret and admin password hash |
+| `KIT_TRUSTED_PROXY` | none | Proxies whose visitor-address header to believe, if the site sits behind Cloudflare or a proxy (see Behind a proxy or CDN) |
+| `KIT_FORWARDED_HEADER` | `X-Forwarded-For` | Header that holds the visitor address |
 | `FORMBOX_MAIL_FROM` | server default | From address for notifications |
 | `FORMBOX_MAIL_LOG` | off | File to write emails to instead of sending (for testing) |
 | `FORMBOX_PER_IP_10MIN` | 5 | Messages one visitor can send to one form per 10 minutes |
